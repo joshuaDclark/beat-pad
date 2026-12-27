@@ -155,10 +155,19 @@ function scratch(l,t){const len=60/p.bpm/4/(l.rate||1),n=l.strokes||2,d=len/n,g=
  for(let i=0;i<n;i++){const a=t+i*d,up=i%2===0,[x,y]=up?[180,950]:[950,180];o.frequency.setValueAtTime(x*tune(),a);o.frequency.exponentialRampToValueAtTime(y*tune(),a+d*.85);f.frequency.setValueAtTime(x*3,a);f.frequency.exponentialRampToValueAtTime(y*3,a+d*.85);
   g.gain.setValueAtTime(0,a);g.gain.linearRampToValueAtTime(1.8,a+.004);g.gain.setValueAtTime(1.8,a+d*.7);g.gain.linearRampToValueAtTime(0,a+d*.9)}
  o.start(t);o.stop(t+len);s.start(t);s.stop(t+len)}
-// lit pads in a row are one held note; wob = filter sweeps per beat
+// lit pads in a row with the same speed and shape are one held note
+const SHAPES=[['smooth','Smooth',''],['chop','Choppy','▮'],['wow','Wow','↘']];
+const wobAt=(l,i)=>l.pw?.[i]||l.wob||2,shapeAt=(l,i)=>l.ps?.[i]||l.shape||'smooth';
+const joined=(l,a,b)=>l.steps[a]&&l.steps[b]&&wobAt(l,a)===wobAt(l,b)&&shapeAt(l,a)===shapeAt(l,b);
+// freeze what each pad has now, so changing the brush leaves existing notes alone
+function pin(l){l.pw??=l.steps.map(()=>l.wob||2);l.ps??=l.steps.map(()=>l.shape||'smooth')}
 function wobble(l,t,st,dur){const beat=60/p.bpm,f=ac.createBiquadFilter(),g=ac.createGain(),lfo=ac.createOscillator(),depth=ac.createGain(),hz=[55,55,65.4,49][st>>2]*tune(),end=t+dur;
- f.type='lowpass';f.Q.value=11;f.frequency.value=750;lfo.frequency.value=(l.wob||2)/beat;depth.gain.value=650;lfo.connect(depth).connect(f.frequency);lfo.start(t);lfo.stop(end);
- g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.22,t+.008);g.gain.setValueAtTime(.22,end-.015);g.gain.linearRampToValueAtTime(0,end);f.connect(grit(l.grit,g));g.connect(dest);
+ f.type='lowpass';f.Q.value=11;f.frequency.value=750;const shape=shapeAt(l,st),cyc=beat/wobAt(l,st),gate=ac.createGain();
+ if(shape==='smooth'){lfo.frequency.value=1/cyc;depth.gain.value=650;lfo.connect(depth).connect(f.frequency);lfo.start(t);lfo.stop(end)}
+ else for(let a=t;a<end-.005;a+=cyc){
+  if(shape==='wow'){f.frequency.setValueAtTime(1700,a);f.frequency.exponentialRampToValueAtTime(130,a+cyc*.9)}
+  else{f.frequency.setValueAtTime(1100,a);gate.gain.setValueAtTime(0,a);gate.gain.linearRampToValueAtTime(1,a+.004);gate.gain.setValueAtTime(1,a+cyc*.5);gate.gain.linearRampToValueAtTime(0,a+cyc*.6)}}
+ g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.22,t+.008);g.gain.setValueAtTime(.22,end-.015);g.gain.linearRampToValueAtTime(0,end);f.connect(grit(l.grit,g));g.connect(gate).connect(dest);
  osc(t,'sawtooth',hz,dur,f);osc(t,'square',hz*1.008,dur,f);const sub=ac.createGain();sub.gain.value=1.4;sub.connect(g);osc(t,'sine',hz,dur,sub)}
 const SYNTHS=[['triangle','Soft synth'],['sawtooth','Bright synth'],['sine','Bell']];
 function tone(l,pitch,t,d){const type=l.sound||'triangle',o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=440*2**((pitch-69)/12);
@@ -194,7 +203,7 @@ function level(l,t){const bar=t/barLen(),a=l.in-1,z=Math.min(l.out,p.bars);if(ba
 function schedule(a,b,base,live){
  p.layers.forEach(l=>{if(l.type==='bg'||!audible(l))return;const len=60/p.bpm/4/l.rate;
   if(l.type==='melody'){for(let k=Math.ceil(a/len-1e-6);k*len<b-1e-6;k++){const at=k*len,v=level(l,at);if(!v)continue;(l.notes||[]).filter(n=>n.step===k%32).forEach(n=>{const g=ac.createGain();g.gain.value=v;g.connect(out);dest=g;tone(l,n.pitch,base+at,n.len*len)})}return}
-  for(let k=Math.ceil(a/len-1e-6);k*len<b-1e-6;k++){const st=k%16;if(!l.steps[st])continue;const at=k*len,v=level(l,at);if(!v)continue;let dur;if(l.type==='wobble'){if(st&&l.steps[st-1])continue;let n=1;while(st+n<16&&l.steps[st+n])n++;dur=n*len}const g=ac.createGain();g.gain.value=v;g.connect(out);dest=g;hit(l,base+at+(k%2?len*p.swing/100:0),st,dur)}});
+  for(let k=Math.ceil(a/len-1e-6);k*len<b-1e-6;k++){const st=k%16;if(!l.steps[st])continue;const at=k*len,v=level(l,at);if(!v)continue;let dur;if(l.type==='wobble'){if(st&&joined(l,st-1,st))continue;let n=1;while(st+n<16&&joined(l,st,st+n))n++;dur=n*len}const g=ac.createGain();g.gain.value=v;g.connect(out);dest=g;hit(l,base+at+(k%2?len*p.swing/100:0),st,dur)}});
  dest=out;
  if(live){const len=60/p.bpm/4;for(let k=Math.ceil(a/len-1e-6);k*len<b-1e-6;k++)queue.push([k,base+k*len])}}
 function tick(){let until=ac.currentTime+.12-origin;const total=songLen();
@@ -229,8 +238,10 @@ function pasteMelody(text){try{const o=JSON.parse(text.trim()),ok=n=>Number.isIn
 function pasteBox(){const t=el('textarea',{rows:2,placeholder:'Paste melody here',style:'width:100%;font-size:16px;margin-bottom:8px'});t.setAttribute('aria-label','Paste melody here');
  return el('div',{},el('p',{textContent:'From Hum to Melody'}),t,row(btn('📋 Paste melody',()=>pasteMelody(t.value))))}
 function addGroove(name){const [bpm,swing,rows]=PRESETS[name];change(()=>{p.bpm=bpm;p.swing=swing;rows.forEach((r,i)=>{if(r)p.layers.push(layer(ORDER[i],{steps:steps(r)}))});sel=p.layers.at(-rows.filter(Boolean).length).id;panel=''})}
-function toggle(l,i){change(()=>{const v=l.type==='chop'?slice:1;l.steps[i]=l.steps[i]===v?0:v;sel=l.id});if(l.steps[i])preview(l,i)}
-function cell(l,i,lane){const v=l.steps[i],b=btn(l.type==='chop'&&v?v:'',()=>toggle(l,i),{className:v?'on':'',data:{step:i}});b.setAttribute('aria-label',title(l)+' step '+(i+1));b.setAttribute('aria-pressed',!!v);return b}
+function toggle(l,i){if(l.type==='wobble'){change(()=>{pin(l);const w=l.wob||2,h=l.shape||'smooth';
+  if(l.steps[i]&&l.pw[i]===w&&l.ps[i]===h)l.steps[i]=0;else{l.steps[i]=1;l.pw[i]=w;l.ps[i]=h}sel=l.id});if(l.steps[i])preview(l,i);return}
+ change(()=>{const v=l.type==='chop'?slice:1;l.steps[i]=l.steps[i]===v?0:v;sel=l.id});if(l.steps[i])preview(l,i)}
+function cell(l,i,lane){const v=l.steps[i],b=btn(l.type==='chop'&&v?v:l.type==='wobble'&&v?wobAt(l,i)+'×'+SHAPES.find(x=>x[0]===shapeAt(l,i))[2]:'',()=>toggle(l,i),{className:v?'on':'',data:{step:i}});if(l.type==='wobble'&&v)b.style.cssText='font-size:13px;font-weight:700;padding:0;color:#15121f';b.setAttribute('aria-label',title(l)+' step '+(i+1)+(l.type==='wobble'&&v?' '+wobAt(l,i)+' '+shapeAt(l,i):''));b.setAttribute('aria-pressed',!!v);return b}
 function wave(l){const c=el('canvas',{width:640,height:200}),b=bufs[l.sample],m=marks(l);c.setAttribute('aria-label','Waveform with slice markers. Drag a line to move it.');
  const paint=()=>{const x=c.getContext('2d'),W=640,H=200,data=b.getChannelData(0),per=Math.max(1,Math.floor(data.length/W));x.clearRect(0,0,W,H);x.fillStyle='#8b7fb8';
   for(let i=0;i<W;i++){let hi=0;for(let j=i*per;j<(i+1)*per;j+=Math.max(1,per>>6))hi=Math.max(hi,Math.abs(data[j]||0));x.fillRect(i,H/2-hi*H/2,1,Math.max(1,hi*H))}
@@ -250,7 +261,10 @@ function makeView(v){
  else if(l.type==='melody'){card.append(el('p',{textContent:(l.notes||[]).map(n=>['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'][n.pitch%12]).join('  ')}),row(...SYNTHS.map(([v,n])=>btn(n,()=>change(()=>l.sound=v),{className:l.sound===v?'sel':''}))),row(...[[.5,'Half speed'],[1,'Normal'],[2,'Double']].map(([r,n])=>btn(n,()=>change(()=>l.rate=r),{className:l.rate===r?'sel':''}))))}
  else{
   card.append(row(...[[.5,'Half speed'],[1,'Normal'],[2,'Double']].map(([r,n])=>btn(n,()=>change(()=>l.rate=r),{className:l.rate===r?'sel':''}))));
-  if(l.type==='wobble')card.append(el('p',{textContent:'Wobbles per beat. Pads lit in a row make one long note.'}),row(...[1,2,3,4,6].map(n=>btn(n+'×',()=>change(()=>l.wob=n),{className:l.wob===n?'sel':''}))));
+  if(l.type==='wobble')card.append(el('p',{textContent:'Pick a speed and shape, then tap pads. Tap a matching pad again to clear it.'}),
+   row(...[1,2,3,4,6].map(n=>btn(n+'×',()=>change(()=>{pin(l);l.wob=n}),{className:(l.wob||2)===n?'sel':''}))),
+   row(...SHAPES.map(([v,n,m])=>btn(n+(m?' '+m:''),()=>change(()=>{pin(l);l.shape=v}),{className:(l.shape||'smooth')===v?'sel':''}))),
+   row(btn('Use on all lit pads',()=>change(()=>{delete l.pw;delete l.ps}))));
   if(l.type==='scratch')card.append(el('p',{textContent:'Strokes per pad. More strokes sound itchier.'}),row(...[1,2,3,4].map(n=>btn(n+'×',()=>change(()=>l.strokes=n),{className:l.strokes===n?'sel':''}))));
   if(l.type==='wobble'||l.type==='scratch')card.append(slider('Grit',l.grit||0,0,100,n=>n,n=>l.grit=n));
   if(l.type==='chop'){need(l.sample);if(bufs[l.sample]){card.append(wave(l),row(...[1,2,3,4,5,6,7,8].map(n=>btn('Slice '+n,()=>{slice=n;init();chop(l,n,ac.currentTime+.01);render()},{className:slice===n?'sel':'',style:'flex-basis:22%'}))),row(btn('Space slices evenly',()=>change(()=>{const m=marks(l),a=m[0],z=m[8];l.marks=m.map((_,i)=>a+(z-a)*i/8)}))))}else card.append(el('p',{textContent:'Loading sample… If this stays, load one below.'}))}
